@@ -23,6 +23,8 @@
 ├── migrations/       # 已有库的增量迁移
 ├── src/index.ts      # Worker:路由、创建/跳转/删除、定时清理
 ├── src/admin.ts      # 管理后台单页(内嵌 HTML)
+├── src/sso.ts        # ohtoai SSO OAuth 辅助(PKCE、state、token 校验)
+├── src/sso-session.ts # 本站签名的 shorturl_sso 管理会话 Cookie
 ├── .dev.vars         # 本地开发密钥(已 gitignore)
 └── tsconfig.json
 ```
@@ -32,7 +34,7 @@
 ```bash
 npm install
 npm run db:init:local        # 初始化本地 D1(.dev.vars 里已有本地测试令牌)
-npm run dev                  # http://127.0.0.1:8787/admin
+npx wrangler dev --port 8796 # http://127.0.0.1:8796/admin(与本地 SSO 回调端口一致)
 
 # 已有本地库按顺序升级(只需一次):001 扩展客户端信息 → 002 多级目标
 npx wrangler d1 execute short-url --local --file=migrations/001_access_logs_meta.sql
@@ -73,9 +75,48 @@ npx wrangler deploy                                # 自动创建 s.ohtoai.top �
 
 **开启读副本(可选,推荐)**:Dashboard → Storage & Databases → D1 → short-url → Settings → **Enable Read Replication**。开启后跳转读自动路由到离访客最近的副本(代码已用 Sessions API 兼容,无需重新部署);关闭同样随时可操作。
 
+## ohtoai SSO 管理登录
+
+管理页支持 ohtoai SSO 登录(第一方客户端 `short-url`,trusted),同时**保留 Bearer `CREATE_TOKEN`** 供脚本/CI 调用。SSO 只负责证明身份;登录成功后由本 Worker 用 `SSO_STATE_SECRET` 签发自己的 `shorturl_sso` 会话 Cookie(7 天,HttpOnly、SameSite=Lax、HTTPS 下 Secure),浏览器中不保存 SSO 令牌。
+
+`wrangler.toml` 已包含非敏感配置:`[vars]` 的 `SSO_ISSUER` / `SSO_CLIENT_ID` / `SSO_REDIRECT_URI`,以及调用 `sso-auth` 的 Service Binding:
+
+```toml
+[[services]]
+binding = "SSO_AUTH"
+service = "sso-auth"
+```
+
+生产密钥(不要写入仓库):
+
+```bash
+npx wrangler secret put SSO_CLIENT_SECRET     # sso.ohtoai.top 注册 short-url 时返回的 secret
+npx wrangler secret put SSO_INTERNAL_SECRET   # 与 sso-auth 的 INTERNAL_SECRET 一致
+npx wrangler secret put SSO_STATE_SECRET      # 至少 16 字符,建议 openssl rand -base64 32
+npx wrangler deploy
+```
+
+- 生产回调:`https://s.ohtoai.top/api/sso/callback`
+- 本地回调:`http://127.0.0.1:8796/api/sso/callback`
+- 两个回调都需在 sso.ohtoai.top 的客户端注册中;`SSO_REDIRECT_URI` 必须与当前环境实际回调完全一致。
+- `SSO_ALLOW_PUBLIC_FALLBACK=true` 仅用于本地开发(Service Binding 不可用时回退到公网 issuer),生产不要设置。
+
+本地 `.dev.vars` 需要:`SSO_ISSUER`、`SSO_CLIENT_ID`、`SSO_CLIENT_SECRET`、`SSO_REDIRECT_URI`、`SSO_INTERNAL_SECRET`、`SSO_STATE_SECRET`;本地调试可加 `SSO_ALLOW_PUBLIC_FALLBACK=true`。
+
+SSO 路由:
+
+| 路由 | 说明 |
+|---|---|
+| `GET /api/sso/login?return_to=/admin` | 302 到 sso.ohtoai.top 授权页(同源 return_to,非法值回退 /admin) |
+| `GET /api/sso/callback` | 校验授权码并设置 `shorturl_sso`,成功后回跳 `/admin`;失败回跳 `/admin?sso_error=<code>` |
+| `GET /api/sso/status` | `{"authenticated":boolean,"email":string|null}` |
+| `POST /api/sso/logout` | 清除 `shorturl_sso` 会话 Cookie |
+
+管理页会先查询 SSO 状态:已登录时隐藏令牌卡片,所有 `/api/*` 请求自动携带 Cookie(不发送 Authorization);未登录时仍可用原来的 `CREATE_TOKEN` 方式。
+
 ## API 文档
 
-所有管理接口需要请求头 `Authorization: Bearer <CREATE_TOKEN>`。
+管理接口支持两种鉴权:浏览器 SSO 登录后的 `shorturl_sso` Cookie,或请求头 `Authorization: Bearer <CREATE_TOKEN>`(脚本/CI,原有用法不变)。
 
 ### 创建短链
 

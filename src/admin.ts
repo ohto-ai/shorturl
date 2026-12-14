@@ -51,6 +51,17 @@ export const ADMIN_HTML = String.raw`<!doctype html>
          display:flex; align-items:center; gap:10px; word-break:break-all; }
   .msg.ok { background:rgba(62,207,142,.12); color:var(--ok); }
   .msg.err { background:rgba(255,107,107,.12); color:var(--bad); }
+  .sso-btn { display:flex; align-items:center; justify-content:center; gap:8px; background:var(--accent);
+             color:#fff; border-radius:8px; padding:12px 18px; font-size:15px; font-weight:600;
+             transition:filter .15s, transform .15s; }
+  .sso-btn:hover { color:#fff; text-decoration:none; filter:brightness(1.1); transform:translateY(-1px); }
+  .or { display:flex; align-items:center; gap:10px; color:var(--muted); font-size:12px; margin:16px 0 2px; }
+  .or::before, .or::after { content:""; flex:1; height:1px; background:var(--line); }
+  .sso-bar { display:flex; align-items:center; justify-content:space-between; gap:12px;
+             background:rgba(62,207,142,.08); border:1px solid rgba(62,207,142,.28); border-radius:10px;
+             padding:10px 14px; margin-bottom:20px; font-size:13px; color:var(--muted); }
+  .sso-bar strong { color:var(--text); font-weight:600; }
+  .sso-bar button { flex:0 0 auto; }
   .tag { display:inline-block; border-radius:6px; padding:2px 8px; font-size:12px; white-space:nowrap; }
   .tag.ok { color:var(--ok); background:rgba(62,207,142,.12); }
   .tag.warn { color:var(--warn); background:rgba(240,163,94,.12); }
@@ -95,13 +106,20 @@ export const ADMIN_HTML = String.raw`<!doctype html>
   </header>
 
   <div class="card" id="authCard">
+    <a class="sso-btn" href="/api/sso/login?return_to=%2Fadmin">使用 ohtoai SSO 登录</a>
+    <div class="or">或使用管理令牌</div>
     <label for="token">管理令牌(CREATE_TOKEN)</label>
     <div class="row">
       <input id="token" type="password" placeholder="输入部署时设置的管理令牌" autocomplete="off">
       <button id="saveToken" style="flex:0 0 auto;">保存并加载</button>
     </div>
     <div class="msg err" id="authErr" hidden></div>
-    <div class="hint">令牌仅保存在当前浏览器的 localStorage 中,用于调用本服务的管理 API;不会发送到除本服务以外的任何地方。</div>
+    <div class="hint">推荐使用 ohtoai SSO 登录;管理令牌仅作为脚本/备用方式,保存在当前浏览器的 localStorage 中,用于调用本服务的管理 API;不会发送到除本服务以外的任何地方。</div>
+  </div>
+
+  <div class="sso-bar" id="ssoBar" hidden>
+    <span>已通过 ohtoai SSO 登录:<strong id="ssoEmail"></strong></span>
+    <button class="ghost" id="ssoLogout">退出登录</button>
   </div>
 
   <div id="main" hidden>
@@ -176,6 +194,7 @@ export const ADMIN_HTML = String.raw`<!doctype html>
   "use strict";
   var TOKEN_KEY = "shorturl_token";
   var linksById = {};
+  var ssoAuth = false;
   var $ = function (id) { return document.getElementById(id); };
 
   function escapeHtml(s) {
@@ -186,11 +205,12 @@ export const ADMIN_HTML = String.raw`<!doctype html>
 
   function api(path, opts) {
     opts = opts || {};
-    opts.headers = Object.assign(
-      { Authorization: "Bearer " + (localStorage.getItem(TOKEN_KEY) || "") },
-      opts.headers || {}
-    );
-    if (opts.body && !opts.headers["Content-Type"]) opts.headers["Content-Type"] = "application/json";
+    var headers = Object.assign({}, opts.headers || {});
+    var token = localStorage.getItem(TOKEN_KEY) || "";
+    // SSO 会话走 HttpOnly Cookie,不发送 Authorization;只有令牌模式才带 Bearer
+    if (!ssoAuth && token) headers.Authorization = "Bearer " + token;
+    if (opts.body && !headers["Content-Type"]) headers["Content-Type"] = "application/json";
+    opts.headers = headers;
     return fetch(path, opts);
   }
 
@@ -205,11 +225,27 @@ export const ADMIN_HTML = String.raw`<!doctype html>
   function showAuth(message) {
     $("authCard").hidden = false;
     $("main").hidden = true;
+    $("ssoBar").hidden = true;
     if (message) {
       var el = $("authErr");
       el.textContent = message;
       el.hidden = false;
     }
+  }
+
+  /** 401/403 统一回到登录卡片;返回 true 表示调用链应停止 */
+  function authFailed(r) {
+    if (r.status === 401 || r.status === 403) {
+      showAuth(ssoAuth ? "SSO 登录已失效,请重新登录" : "令牌无效或已过期,请重新输入");
+      return true;
+    }
+    return false;
+  }
+
+  function setSsoAuth(email) {
+    ssoAuth = true;
+    $("ssoEmail").textContent = email || "";
+    $("ssoBar").hidden = false;
   }
 
   var MODE_LABELS = { sequence: "顺序", round_robin: "循环", weighted: "加权" };
@@ -342,10 +378,7 @@ export const ADMIN_HTML = String.raw`<!doctype html>
   function loadLinks() {
     api("/api/links")
       .then(function (r) {
-        if (r.status === 401) {
-          showAuth("令牌无效或已过期,请重新输入");
-          return null;
-        }
+        if (authFailed(r)) return null;
         return r.json();
       })
       .then(function (data) {
@@ -359,8 +392,10 @@ export const ADMIN_HTML = String.raw`<!doctype html>
   $("saveToken").addEventListener("click", function () {
     var t = $("token").value.trim();
     if (!t) return;
+    ssoAuth = false;
     localStorage.setItem(TOKEN_KEY, t);
     $("authErr").hidden = true;
+    $("ssoBar").hidden = true;
     loadLinks();
   });
   $("token").addEventListener("keydown", function (e) {
@@ -376,6 +411,7 @@ export const ADMIN_HTML = String.raw`<!doctype html>
       if (!confirm("确认删除 /" + delCode + " ?删除后立即失效,不可恢复。")) return;
       api("/api/links/" + encodeURIComponent(delCode), { method: "DELETE" })
         .then(function (r) {
+          if (authFailed(r)) return;
           if (r.ok) {
             loadLinks();
           } else {
@@ -419,10 +455,7 @@ export const ADMIN_HTML = String.raw`<!doctype html>
 
     api("/api/links/" + encodeURIComponent(code) + "/stats")
       .then(function (r) {
-        if (r.status === 401) {
-          showAuth("令牌无效或已过期,请重新输入");
-          return null;
-        }
+        if (authFailed(r)) return null;
         return r.json().then(function (d) { return { ok: r.ok, d: d }; });
       })
       .then(function (res) {
@@ -737,6 +770,7 @@ export const ADMIN_HTML = String.raw`<!doctype html>
       api("/api/links/" + encodeURIComponent(code), { method: "PATCH", body: JSON.stringify(body) })
         .then(function (r) {
           saveBtn.disabled = false;
+          if (authFailed(r)) return null;
           return r.json().then(function (d) { return { ok: r.ok, d: d }; });
         })
         .then(function (res) {
@@ -787,6 +821,7 @@ export const ADMIN_HTML = String.raw`<!doctype html>
     api("/api/create", { method: "POST", body: JSON.stringify(body) })
       .then(function (r) {
         $("createBtn").disabled = false;
+        if (authFailed(r)) return null;
         return r.json().then(function (d) { return { ok: r.ok, d: d }; });
       })
       .then(function (res) {
@@ -831,12 +866,65 @@ export const ADMIN_HTML = String.raw`<!doctype html>
       });
   });
 
-  // 初始加载:已保存过令牌则直接拉取列表
-  var saved = localStorage.getItem(TOKEN_KEY);
-  if (saved) {
-    $("token").value = saved;
-    loadLinks();
+  $("ssoLogout").addEventListener("click", function () {
+    var btn = $("ssoLogout");
+    btn.disabled = true;
+    fetch("/api/sso/logout", { method: "POST" })
+      .then(function () {
+        ssoAuth = false;
+        localStorage.removeItem(TOKEN_KEY);
+        $("token").value = "";
+        $("ssoEmail").textContent = "";
+        showAuth();
+        $("authErr").hidden = true;
+      })
+      .catch(function () {
+        btn.disabled = false;
+        alert("退出失败,请稍后重试");
+      });
+  });
+
+  /** 从回调地址的 ?sso_error= 读取失败原因并清理地址栏 */
+  function showSsoErrorFromUrl() {
+    var params = new URLSearchParams(location.search);
+    var code = params.get("sso_error");
+    if (!code) return false;
+    params.delete("sso_error");
+    var qs = params.toString();
+    history.replaceState(null, "", location.pathname + (qs ? "?" + qs : "") + location.hash);
+    showAuth("ohtoai SSO 登录失败(" + code + "),请重试或使用管理令牌");
+    return true;
   }
+
+  // 初始加载:先查询 SSO 会话;未登录时回退到已保存的管理令牌
+  var hadSsoError = showSsoErrorFromUrl();
+  fetch("/api/sso/status", { headers: { Accept: "application/json" } })
+    .then(function (r) { return r.ok ? r.json() : null; })
+    .then(function (data) {
+      if (data && data.authenticated) {
+        setSsoAuth(data.email);
+        $("authCard").hidden = true;
+        $("authErr").hidden = true;
+        loadLinks();
+        return;
+      }
+      var saved = localStorage.getItem(TOKEN_KEY);
+      if (saved) {
+        $("token").value = saved;
+        loadLinks();
+      } else if (!hadSsoError) {
+        showAuth();
+      }
+    })
+    .catch(function () {
+      var saved = localStorage.getItem(TOKEN_KEY);
+      if (saved) {
+        $("token").value = saved;
+        loadLinks();
+      } else if (!hadSsoError) {
+        showAuth("无法连接服务,请稍后重试");
+      }
+    });
 })();
 </script>
 </body>

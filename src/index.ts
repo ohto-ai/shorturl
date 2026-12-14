@@ -11,12 +11,30 @@
  */
 import { ADMIN_HTML } from "./admin";
 import { LOGO_SVG } from "./logo";
+import { beginSsoLogin, finishSsoLogin, ssoConfigured } from "./sso";
+import {
+  clearSsoCookie,
+  createSsoCookie,
+  readSsoIdentity,
+} from "./sso-session";
 
 export interface Env {
   /** D1 数据库绑定 */
   DB: D1Database;
   /** 创建/管理接口的 Bearer 令牌,通过 `wrangler secret put CREATE_TOKEN` 设置 */
   CREATE_TOKEN: string;
+
+  /** ohtoai SSO 管理端登录(非敏感项见 wrangler.toml,密钥用 wrangler secret 设置) */
+  SSO_ISSUER?: string;
+  SSO_CLIENT_ID?: string;
+  SSO_CLIENT_SECRET?: string;
+  SSO_REDIRECT_URI?: string;
+  SSO_INTERNAL_SECRET?: string;
+  SSO_STATE_SECRET?: string;
+  /** 仅本地开发:Service Binding 不可用时回退到公网 issuer */
+  SSO_ALLOW_PUBLIC_FALLBACK?: string;
+  /** 绑定到 sso-auth Worker 的 Service Binding */
+  SSO_AUTH?: Fetcher;
 }
 
 /** links 表完整记录 */
@@ -146,6 +164,14 @@ function text(message: string, status: number): Response {
   });
 }
 
+/** 302 跳转(SSO 登录流程与错误回跳使用) */
+function redirect(location: string, status = 302): Response {
+  return new Response(null, {
+    status,
+    headers: { location, "cache-control": "no-store" },
+  });
+}
+
 /** 404/410 等简单提示页,内容全部是本文件内的常量,无注入面 */
 function page(status: number, message: string): Response {
   const html =
@@ -168,21 +194,29 @@ function page(status: number, message: string): Response {
 }
 
 function unauthorized(): Response {
-  return json({ error: "未授权:请求头需携带 Authorization: Bearer <CREATE_TOKEN>" }, 401);
+  return json(
+    { error: "未授权:请先使用 ohtoai SSO 登录,或携带 Authorization: Bearer <CREATE_TOKEN>" },
+    401
+  );
 }
 
-/** 恒定时间比较,避免令牌校验的时序侧信道 */
-function isAuthorized(request: Request, env: Env): boolean {
+/**
+ * 管理接口鉴权:Bearer CREATE_TOKEN(脚本/CI)或有效的 SSO 会话 Cookie。
+ * 两条路径任一通过即可,原有令牌调用方式保持不变。
+ */
+async function isAuthorized(request: Request, env: Env): Promise<boolean> {
   const header = request.headers.get("authorization") ?? "";
   const match = /^Bearer\s+(\S+)$/i.exec(header);
   const token = match?.[1] ?? "";
   const expected = env.CREATE_TOKEN;
-  if (!expected || token.length !== expected.length) return false;
-  let diff = 0;
-  for (let i = 0; i < token.length; i++) {
-    diff |= token.charCodeAt(i) ^ expected.charCodeAt(i);
+  if (expected && token.length === expected.length) {
+    let diff = 0;
+    for (let i = 0; i < token.length; i++) {
+      diff |= token.charCodeAt(i) ^ expected.charCodeAt(i);
+    }
+    if (diff === 0) return true;
   }
-  return diff === 0;
+  return (await readSsoIdentity(request, env)) !== null;
 }
 
 /** 目标是否仍然有效(未过期且未用尽)——失效目标在跳转时被跳过,失效短码可被复用 */
@@ -957,22 +991,68 @@ export default {
       });
     }
 
-    // 管理 API(Bearer token 鉴权)
+    // ohtoai SSO 登录:只证明身份,成功后签发本站自己的 shorturl_sso 会话 Cookie
+    if (path === "/api/sso/login" && method === "GET") {
+      if (!ssoConfigured(env)) {
+        return redirect("/admin?sso_error=sso_not_configured");
+      }
+      const returnTo = url.searchParams.get("return_to") || "/admin";
+      return beginSsoLogin(env, request, returnTo, "/admin");
+    }
+    if (path === "/api/sso/callback" && method === "GET") {
+      if (!ssoConfigured(env)) {
+        return redirect("/admin?sso_error=sso_not_configured");
+      }
+      const result = await finishSsoLogin(env, request);
+      if (!result.ok) {
+        const response = redirect(
+          "/admin?sso_error=" + encodeURIComponent(result.error)
+        );
+        for (const cookie of result.setCookies) {
+          response.headers.append("Set-Cookie", cookie);
+        }
+        return response;
+      }
+      const email = result.user.email?.trim() || result.user.sub;
+      const response = redirect(result.returnTo || "/admin");
+      for (const cookie of result.setCookies) {
+        response.headers.append("Set-Cookie", cookie);
+      }
+      response.headers.append(
+        "Set-Cookie",
+        await createSsoCookie(request, env, email)
+      );
+      return response;
+    }
+    if (path === "/api/sso/status" && method === "GET") {
+      const identity = await readSsoIdentity(request, env);
+      return json({
+        authenticated: identity !== null,
+        email: identity?.email ?? null,
+      });
+    }
+    if (path === "/api/sso/logout" && method === "POST") {
+      const response = json({ ok: true });
+      response.headers.append("Set-Cookie", clearSsoCookie(request));
+      return response;
+    }
+
+    // 管理 API(Bearer token 或 SSO 会话 Cookie 鉴权)
     if (path === "/api/create" && method === "POST") {
-      if (!isAuthorized(request, env)) {
+      if (!(await isAuthorized(request, env))) {
         return unauthorized();
       }
       return handleCreate(request, env);
     }
     if (path === "/api/links" && method === "GET") {
-      if (!isAuthorized(request, env)) {
+      if (!(await isAuthorized(request, env))) {
         return unauthorized();
       }
       return handleList(request, env);
     }
     const statsMatch = /^\/api\/links\/([^/]+)\/stats$/.exec(path);
     if (statsMatch && method === "GET") {
-      if (!isAuthorized(request, env)) return unauthorized();
+      if (!(await isAuthorized(request, env))) return unauthorized();
       let code: string;
       try {
         code = decodeURIComponent(statsMatch[1]);
@@ -983,7 +1063,7 @@ export default {
     }
     const deleteMatch = /^\/api\/links\/([^/]+)$/.exec(path);
     if (deleteMatch && (method === "PATCH" || method === "PUT")) {
-      if (!isAuthorized(request, env)) return unauthorized();
+      if (!(await isAuthorized(request, env))) return unauthorized();
       let code: string;
       try {
         code = decodeURIComponent(deleteMatch[1]);
@@ -993,7 +1073,7 @@ export default {
       return handleUpdate(request, env, code);
     }
     if (deleteMatch && method === "DELETE") {
-      if (!isAuthorized(request, env)) {
+      if (!(await isAuthorized(request, env))) {
         return unauthorized();
       }
       let code: string;

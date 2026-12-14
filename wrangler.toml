@@ -9,6 +9,12 @@ routes = [
   { pattern = "s.ohtoai.top", custom_domain = true }
 ]
 
+# ohtoai SSO 登录(非敏感配置);密钥用 wrangler secret put 设置
+[vars]
+SSO_ISSUER = "https://sso.ohtoai.top"
+SSO_CLIENT_ID = "short-url"
+SSO_REDIRECT_URI = "https://s.ohtoai.top/api/sso/callback"
+
 [observability]
 enabled = true
 
@@ -19,3 +25,8 @@ crons = ["0 3 * * *"] # 每日 03:00 UTC 清理过期日志与链接
 binding = "DB"
 database_name = "short-url"
 database_id = "8cfc90db-5fdd-4f5f-8b84-8c5230583beb"
+
+# 通过 Service Binding 调用 sso-auth 的 /token 与 /internal/validate
+[[services]]
+binding = "SSO_AUTH"
+service = "sso-auth"

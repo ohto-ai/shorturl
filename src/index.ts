@@ -1020,7 +1020,7 @@ export default {
       }
       response.headers.append(
         "Set-Cookie",
-        await createSsoCookie(request, env, email)
+        await createSsoCookie(request, env, email, result.sessionExpiresAt)
       );
       return response;
     }

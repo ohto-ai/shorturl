@@ -77,7 +77,7 @@ npx wrangler deploy                                # 自动创建 s.ohtoai.top �
 
 ## ohtoai SSO 管理登录
 
-管理页支持 ohtoai SSO 登录(第一方客户端 `short-url`,trusted),同时**保留 Bearer `CREATE_TOKEN`** 供脚本/CI 调用。SSO 只负责证明身份;登录成功后由本 Worker 用 `SSO_STATE_SECRET` 签发自己的 `shorturl_sso` 会话 Cookie(7 天,HttpOnly、SameSite=Lax、HTTPS 下 Secure),浏览器中不保存 SSO 令牌。
+管理页支持 ohtoai SSO 登录(第一方客户端 `short-url`,trusted),同时**保留 Bearer `CREATE_TOKEN`** 供脚本/CI 调用。SSO 只负责证明身份;登录成功后由本 Worker 用 `SSO_STATE_SECRET` 签发自己的 `shorturl_sso` 会话 Cookie(到期时间与 SSO 会话一致,HttpOnly、SameSite=Lax、HTTPS 下 Secure),浏览器中不保存 SSO 令牌。
 
 `wrangler.toml` 已包含非敏感配置:`[vars]` 的 `SSO_ISSUER` / `SSO_CLIENT_ID` / `SSO_REDIRECT_URI`,以及调用 `sso-auth` 的 Service Binding:
 

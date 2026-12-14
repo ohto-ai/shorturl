@@ -20,14 +20,14 @@ interface SsoCookiePayload {
 }
 
 const COOKIE_NAME = "shorturl_sso";
-const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const MAX_EMAIL_LENGTH = 320;
 
-/** 签发 7 天有效的签名会话 Cookie,返回可直接追加到 Set-Cookie 的字符串。 */
+/** 签发与 SSO 会话同期的签名 Cookie,返回可直接追加到 Set-Cookie 的字符串。 */
 export async function createSsoCookie(
   request: Request,
   env: SsoSessionEnv,
   email: string,
+  sessionExpiresAt: number,
 ): Promise<string> {
   const secret = sessionSecret(env);
   if (!secret) throw new Error("SSO_STATE_SECRET 未配置");
@@ -37,10 +37,11 @@ export async function createSsoCookie(
     throw new Error("SSO 用户邮箱不合法");
   }
 
+  const expiresAtMs = sessionExpiresAt * 1000;
   const payload: SsoCookiePayload = {
     v: 1,
     email: normalized,
-    exp: Date.now() + SESSION_TTL_MS,
+    exp: expiresAtMs,
   };
   const body = base64UrlEncode(
     new TextEncoder().encode(JSON.stringify(payload)),
@@ -48,7 +49,7 @@ export async function createSsoCookie(
   const signature = await hmacBase64Url(secret, body);
   return serializeCookie(
     `${body}.${signature}`,
-    SESSION_TTL_MS / 1000,
+    Math.max(60, Math.floor((expiresAtMs - Date.now()) / 1000)),
     isSecureRequest(request),
   );
 }

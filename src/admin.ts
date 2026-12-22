@@ -62,6 +62,10 @@ export const ADMIN_HTML = String.raw`<!doctype html>
              padding:10px 14px; margin-bottom:20px; font-size:13px; color:var(--muted); }
   .sso-bar strong { color:var(--text); font-weight:600; }
   .sso-bar button { flex:0 0 auto; }
+  .sso-user { display:inline-flex; align-items:center; gap:8px; min-width:0; }
+  .sso-avatar { width:24px; height:24px; border-radius:50%; object-fit:cover; flex:0 0 auto;
+                border:1px solid var(--line); background:#0d0f14; }
+  .sso-avatar[hidden] { display:none; }
   .tag { display:inline-block; border-radius:6px; padding:2px 8px; font-size:12px; white-space:nowrap; }
   .tag.ok { color:var(--ok); background:rgba(62,207,142,.12); }
   .tag.warn { color:var(--warn); background:rgba(240,163,94,.12); }
@@ -118,7 +122,10 @@ export const ADMIN_HTML = String.raw`<!doctype html>
   </div>
 
   <div class="sso-bar" id="ssoBar" hidden>
-    <span>已通过 ohtoai SSO 登录:<strong id="ssoEmail"></strong></span>
+    <span class="sso-user">
+      <img class="sso-avatar" id="ssoAvatar" width="24" height="24" alt="" referrerpolicy="no-referrer" hidden>
+      <span>已通过 ohtoai SSO 登录:<strong id="ssoEmail"></strong></span>
+    </span>
     <button class="ghost" id="ssoLogout">退出登录</button>
   </div>
 
@@ -242,10 +249,27 @@ export const ADMIN_HTML = String.raw`<!doctype html>
     return false;
   }
 
+  function gravatarUrlFor(email, size) {
+    var normalized = String(email || "").trim().toLowerCase();
+    if (!normalized || !window.crypto || !crypto.subtle || !window.TextEncoder) return Promise.resolve("");
+    return crypto.subtle.digest("SHA-256", new TextEncoder().encode(normalized)).then(function (digest) {
+      var hash = Array.from(new Uint8Array(digest), function (b) { return b.toString(16).padStart(2, "0"); }).join("");
+      return "https://avatar.ohtoai.top/avatar/" + hash + "?s=" + (size || 96) + "&d=identicon";
+    }).catch(function () { return ""; });
+  }
+
   function setSsoAuth(email) {
     ssoAuth = true;
     $("ssoEmail").textContent = email || "";
     $("ssoBar").hidden = false;
+    var img = $("ssoAvatar");
+    img.hidden = true;
+    gravatarUrlFor(email, 96).then(function (url) {
+      if (!ssoAuth || !url) return;
+      img.onerror = function () { img.hidden = true; };
+      img.src = url;
+      img.hidden = false;
+    });
   }
 
   var MODE_LABELS = { sequence: "顺序", round_robin: "循环", weighted: "加权" };
@@ -875,6 +899,9 @@ export const ADMIN_HTML = String.raw`<!doctype html>
         localStorage.removeItem(TOKEN_KEY);
         $("token").value = "";
         $("ssoEmail").textContent = "";
+        var avatar = $("ssoAvatar");
+        avatar.hidden = true;
+        avatar.removeAttribute("src");
         showAuth();
         $("authErr").hidden = true;
       })

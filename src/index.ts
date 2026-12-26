@@ -12,9 +12,10 @@
 import { ADMIN_HTML } from "./admin";
 import { LOGO_SVG } from "./logo";
 import {
+  adminPermission,
   beginSsoLogin,
+  checkSsoUserPermission,
   finishSsoLogin,
-  hasAdminPermission,
   ssoConfigured,
 } from "./sso";
 import {
@@ -221,7 +222,9 @@ async function isAuthorized(request: Request, env: Env): Promise<boolean> {
     }
     if (diff === 0) return true;
   }
-  return (await readSsoIdentity(request, env)) !== null;
+  const identity = await readSsoIdentity(request, env);
+  if (!identity) return false;
+  return checkSsoUserPermission(env, identity.sub, adminPermission(env));
 }
 
 /** 目标是否仍然有效(未过期且未用尽)——失效目标在跳转时被跳过,失效短码可被复用 */
@@ -1018,14 +1021,6 @@ export default {
         }
         return response;
       }
-      if (!(await hasAdminPermission(env, result.user))) {
-        const response = redirect("/admin?sso_error=no_permission");
-        response.headers.append("Set-Cookie", clearSsoCookie(request));
-        for (const cookie of result.setCookies) {
-          response.headers.append("Set-Cookie", cookie);
-        }
-        return response;
-      }
       const response = redirect(result.returnTo || "/admin");
       for (const cookie of result.setCookies) {
         response.headers.append("Set-Cookie", cookie);
@@ -1038,8 +1033,12 @@ export default {
     }
     if (path === "/api/sso/status" && method === "GET") {
       const identity = await readSsoIdentity(request, env);
+      const authorized = identity
+        ? await checkSsoUserPermission(env, identity.sub, adminPermission(env))
+        : false;
       return json({
         authenticated: identity !== null,
+        authorized,
         email: identity?.email ?? null,
       });
     }

@@ -5,13 +5,7 @@
  * (密钥 SSO_STATE_SECRET)签发自己的会话 Cookie,浏览器中不保存任何 SSO 令牌。
  */
 
-import {
-  adminPermission,
-  checkSsoUserPermission,
-  type SsoEnv,
-} from './sso';
-
-export interface SsoSessionEnv extends SsoEnv {
+export interface SsoSessionEnv {
   SSO_STATE_SECRET?: string;
 }
 
@@ -103,15 +97,6 @@ export async function readSsoIdentity(
     typeof record.exp !== "number" ||
     !Number.isFinite(record.exp) ||
     record.exp <= Date.now()
-  ) {
-    return null;
-  }
-  if (
-    !(await checkSsoUserPermission(
-      env,
-      record.sub,
-      adminPermission(env),
-    ))
   ) {
     return null;
   }

@@ -233,10 +233,26 @@ export const ADMIN_HTML = String.raw`<!doctype html>
     $("authCard").hidden = false;
     $("main").hidden = true;
     $("ssoBar").hidden = true;
+    var ssoBtn = document.querySelector(".sso-btn");
+    if (ssoBtn) ssoBtn.hidden = false;
     if (message) {
       var el = $("authErr");
       el.textContent = message;
       el.hidden = false;
+    }
+  }
+
+  function showForbidden(email) {
+    showAuth(
+      "当前账户" +
+        (email ? "（" + email + "）" : "") +
+        "已登录，但没有短链管理权限，请联系管理员分配权限组"
+    );
+    var ssoBtn = document.querySelector(".sso-btn");
+    if (ssoBtn) {
+      ssoBtn.hidden = false;
+      ssoBtn.href = "https://sso.ohtoai.top/account";
+      ssoBtn.textContent = "管理 SSO 账号";
     }
   }
 
@@ -928,11 +944,15 @@ export const ADMIN_HTML = String.raw`<!doctype html>
   fetch("/api/sso/status", { headers: { Accept: "application/json" } })
     .then(function (r) { return r.ok ? r.json() : null; })
     .then(function (data) {
-      if (data && data.authenticated) {
+      if (data && data.authenticated && data.authorized !== false) {
         setSsoAuth(data.email);
         $("authCard").hidden = true;
         $("authErr").hidden = true;
         loadLinks();
+        return;
+      }
+      if (data && data.authenticated && data.authorized === false) {
+        showForbidden(data.email);
         return;
       }
       var saved = localStorage.getItem(TOKEN_KEY);

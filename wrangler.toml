@@ -23,8 +23,10 @@ crons = ["0 3 * * *"] # 每日 03:00 UTC 清理过期日志与链接
 
 [[d1_databases]]
 binding = "DB"
-database_name = "short-url"
-database_id = "8cfc90db-5fdd-4f5f-8b84-8c5230583beb"
+database_name = "ohtoai-apps-db"
+database_id = "dc1b92f4-ef6f-48cd-a189-0dbdac4998a1"
+migrations_dir = "migrations"
+migrations_table = "short_migrations"
 
 # 通过 Service Binding 调用 sso-auth 的 /token 与 /internal/validate
 [[services]]

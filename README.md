@@ -19,7 +19,7 @@
 
 ```
 ├── wrangler.toml     # D1 绑定、自定义域名、cron、observability
-├── schema.sql        # 建表语句(新库)
+├── migrations/0001_init.sql        # 建表语句(新库)
 ├── migrations/       # 已有库的增量迁移
 ├── src/index.ts      # Worker:路由、创建/跳转/删除、定时清理
 ├── src/admin.ts      # 管理后台单页(内嵌 HTML)
@@ -33,11 +33,11 @@
 
 ```bash
 npm install
-npm run db:init:local        # 初始化本地 D1(.dev.vars 里已有本地测试令牌)
+npm run db:migrate:local        # 初始化本地 D1(.dev.vars 里已有本地测试令牌)
 npx wrangler dev --port 8796 # http://127.0.0.1:8796/admin(与本地 SSO 回调端口一致)
 
 # 已有本地库按顺序升级(只需一次):001 扩展客户端信息 → 002 多级目标
-npx wrangler d1 execute short-url --local --file=migrations/001_access_logs_meta.sql
+npm run db:migrate:local
 npm run db:migrate:local
 ```
 
@@ -59,11 +59,11 @@ npm run db:migrate:local
 
 ```bash
 npx wrangler login
-npx wrangler d1 create short-url --location apac   # 主库选亚太,离访客近
+# 共用库 ohtoai-apps-db（migrations_table = short_migrations）,无需单独创建
 #   把输出的 database_id 填入 wrangler.toml
-npm run db:init:remote                             # 建表(新库)
+npm run db:migrate:remote                             # 建表(新库)
 # 已有库按顺序升级(只需一次):001 扩展客户端信息 → 002 多级目标
-npx wrangler d1 execute short-url --remote --file=migrations/001_access_logs_meta.sql
+npm run db:migrate:remote
 npm run db:migrate:remote
 npx wrangler secret put CREATE_TOKEN               # 输入一个随机长字符串作为管理令牌
 npx wrangler deploy                                # 自动创建 s.ohtoai.top 的精确 DNS 记录(覆盖泛解析)
@@ -73,7 +73,7 @@ npx wrangler deploy                                # 自动创建 s.ohtoai.top �
 
 > 若部署时报 custom domain 冲突,改在 Dashboard → Workers → short-url → Settings → Domains & Routes 手动添加 `s.ohtoai.top` 即可,`wrangler.toml` 中的 `routes` 可删除。
 
-**开启读副本(可选,推荐)**:Dashboard → Storage & Databases → D1 → short-url → Settings → **Enable Read Replication**。开启后跳转读自动路由到离访客最近的副本(代码已用 Sessions API 兼容,无需重新部署);关闭同样随时可操作。
+**开启读副本(可选,推荐)**:Dashboard → Storage & Databases → D1 → ohtoai-apps-db → Settings → **Enable Read Replication**。开启后跳转读自动路由到离访客最近的副本(代码已用 Sessions API 兼容,无需重新部署);关闭同样随时可操作。
 
 ## ohtoai SSO 管理登录
 
@@ -221,7 +221,7 @@ curl -X PATCH -H "Authorization: Bearer <T>" -H "Content-Type: application/json"
 
 - 跳转即时校验有效期/次数,不依赖清理任务
 - Cron(每日 03:00 UTC)自动清理:90 天前的访问日志、过期超 30 天的链接
-- 手动查询:`npx wrangler d1 execute short-url --remote --command "SELECT * FROM links LIMIT 20"`
+- 手动查询:`npx wrangler d1 execute ohtoai-apps-db --remote --command "SELECT * FROM short_links LIMIT 20"`
 - 误删恢复:D1 自带 Time Travel,可回溯 30 天内任意时刻
 
 ## License

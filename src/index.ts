@@ -407,7 +407,7 @@ function parseTargets(
 /** 目标行插入语句(idx 由调用方给) */
 function targetInsert(env: Env): D1PreparedStatement {
   return env.DB.prepare(
-    "INSERT INTO link_targets (link_code, idx, url, expires_at, max_uses, used_count, weight) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)"
+    "INSERT INTO short_link_targets (link_code, idx, url, expires_at, max_uses, used_count, weight) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)"
   );
 }
 
@@ -459,11 +459,11 @@ async function handleCreate(request: Request, env: Env): Promise<Response> {
       return json({ error: "该短码是系统保留路径,请换一个" }, 400);
     }
     code = customCode;
-    const existing = await env.DB.prepare("SELECT code FROM links WHERE code = ?1").bind(code).first();
+    const existing = await env.DB.prepare("SELECT code FROM short_links WHERE code = ?1").bind(code).first();
     if (existing) {
       const old = (
         await env.DB
-          .prepare("SELECT expires_at, max_uses, used_count FROM link_targets WHERE link_code = ?1")
+          .prepare("SELECT expires_at, max_uses, used_count FROM short_link_targets WHERE link_code = ?1")
           .bind(code)
           .all<{ expires_at: number | null; max_uses: number | null; used_count: number }>()
       ).results ?? [];
@@ -479,16 +479,16 @@ async function handleCreate(request: Request, env: Env): Promise<Response> {
   const buildOps = (withMetaIgnoredCode: string): D1PreparedStatement[] => {
     const ops: D1PreparedStatement[] = [];
     if (takeover) {
-      ops.push(env.DB.prepare("DELETE FROM access_logs WHERE code = ?1").bind(withMetaIgnoredCode));
-      ops.push(env.DB.prepare("DELETE FROM link_targets WHERE link_code = ?1").bind(withMetaIgnoredCode));
+      ops.push(env.DB.prepare("DELETE FROM short_access_logs WHERE code = ?1").bind(withMetaIgnoredCode));
+      ops.push(env.DB.prepare("DELETE FROM short_link_targets WHERE link_code = ?1").bind(withMetaIgnoredCode));
     }
     ops.push(
       (takeover
         ? env.DB.prepare(
-            "INSERT OR REPLACE INTO links (code, url, created_at, expires_at, max_uses, used_count, mode, rr_cursor) VALUES (?1, ?2, ?3, ?4, ?5, 0, ?6, 0)"
+            "INSERT OR REPLACE INTO short_links (code, url, created_at, expires_at, max_uses, used_count, mode, rr_cursor) VALUES (?1, ?2, ?3, ?4, ?5, 0, ?6, 0)"
           )
         : env.DB.prepare(
-            "INSERT INTO links (code, url, created_at, expires_at, max_uses, used_count, mode, rr_cursor) VALUES (?1, ?2, ?3, ?4, ?5, 0, ?6, 0)"
+            "INSERT INTO short_links (code, url, created_at, expires_at, max_uses, used_count, mode, rr_cursor) VALUES (?1, ?2, ?3, ?4, ?5, 0, ?6, 0)"
           )
       ).bind(withMetaIgnoredCode, primary.url, now, primary.expiresAt, primary.maxUses, mode)
     );
@@ -549,7 +549,7 @@ async function handleList(_request: Request, env: Env): Promise<Response> {
   // first-primary:保证刚创建的链接立刻可见
   const session = env.DB.withSession("first-primary");
   const { results } = await session
-    .prepare("SELECT code, url, created_at, expires_at, max_uses, used_count, mode FROM links ORDER BY created_at DESC, code DESC LIMIT 500")
+    .prepare("SELECT code, url, created_at, expires_at, max_uses, used_count, mode FROM short_links ORDER BY created_at DESC, code DESC LIMIT 500")
     .all<LinkRecord>();
   const links = results ?? [];
 
@@ -561,7 +561,7 @@ async function handleList(_request: Request, env: Env): Promise<Response> {
     const placeholders = group.map(() => "?").join(", ");
     const { results: trows } = await session
       .prepare(
-        "SELECT link_code, idx, url, expires_at, max_uses, used_count, weight FROM link_targets WHERE link_code IN (" +
+        "SELECT link_code, idx, url, expires_at, max_uses, used_count, weight FROM short_link_targets WHERE link_code IN (" +
           placeholders +
           ") ORDER BY link_code, idx"
       )
@@ -582,9 +582,9 @@ async function handleList(_request: Request, env: Env): Promise<Response> {
 async function handleDelete(_request: Request, env: Env, code: string): Promise<Response> {
   if (!CODE_RE.test(code)) return json({ error: "短码格式不合法" }, 400);
   const results = await env.DB.batch([
-    env.DB.prepare("DELETE FROM links WHERE code = ?1").bind(code),
-    env.DB.prepare("DELETE FROM link_targets WHERE link_code = ?1").bind(code),
-    env.DB.prepare("DELETE FROM access_logs WHERE code = ?1").bind(code),
+    env.DB.prepare("DELETE FROM short_links WHERE code = ?1").bind(code),
+    env.DB.prepare("DELETE FROM short_link_targets WHERE link_code = ?1").bind(code),
+    env.DB.prepare("DELETE FROM short_access_logs WHERE code = ?1").bind(code),
   ]);
   if (results[0].meta.changes === 0) {
     return json({ error: "短链不存在" }, 404);
@@ -604,9 +604,9 @@ async function handleRedirect(
   const now = Math.floor(Date.now() / 1000);
   const startedAt = Date.now();
 
-  const lookupLink = "SELECT mode, rr_cursor FROM links WHERE code = ?1";
+  const lookupLink = "SELECT mode, rr_cursor FROM short_links WHERE code = ?1";
   const lookupTargets =
-    "SELECT idx, url, expires_at, max_uses, used_count, weight FROM link_targets WHERE link_code = ?1 ORDER BY idx";
+    "SELECT idx, url, expires_at, max_uses, used_count, weight FROM short_link_targets WHERE link_code = ?1 ORDER BY idx";
 
   let link = await env.DB.withSession().prepare(lookupLink).bind(code).first<{ mode: string; rr_cursor: number }>();
   let targets: TargetRecord[] = link
@@ -670,7 +670,7 @@ async function handleRedirect(
     const log = withMeta
       ? env.DB
           .prepare(
-            "INSERT INTO access_logs (code, ip, ua, referer, country, city, asn, target_idx, meta, accessed_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)"
+            "INSERT INTO short_access_logs (code, ip, ua, referer, country, city, asn, target_idx, meta, accessed_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)"
           )
           .bind(
             code,
@@ -686,7 +686,7 @@ async function handleRedirect(
           )
       : env.DB
           .prepare(
-            "INSERT INTO access_logs (code, ip, ua, referer, country, city, asn, target_idx, accessed_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)"
+            "INSERT INTO short_access_logs (code, ip, ua, referer, country, city, asn, target_idx, accessed_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)"
           )
           .bind(
             code,
@@ -701,16 +701,16 @@ async function handleRedirect(
           );
     const ops = [
       log,
-      env.DB.prepare("UPDATE links SET used_count = used_count + 1 WHERE code = ?1").bind(code),
+      env.DB.prepare("UPDATE short_links SET used_count = used_count + 1 WHERE code = ?1").bind(code),
       // 该级计数带 max_uses 守卫,保证不会越过上限
       env.DB
         .prepare(
-          "UPDATE link_targets SET used_count = used_count + 1 WHERE link_code = ?1 AND idx = ?2 AND (max_uses IS NULL OR used_count < max_uses)"
+          "UPDATE short_link_targets SET used_count = used_count + 1 WHERE link_code = ?1 AND idx = ?2 AND (max_uses IS NULL OR used_count < max_uses)"
         )
         .bind(code, chosen.idx),
     ];
     if (nextCursor !== null) {
-      ops.push(env.DB.prepare("UPDATE links SET rr_cursor = ?1 WHERE code = ?2").bind(nextCursor, code));
+      ops.push(env.DB.prepare("UPDATE short_links SET rr_cursor = ?1 WHERE code = ?2").bind(nextCursor, code));
     }
     return ops;
   };
@@ -756,7 +756,7 @@ async function handleUpdate(request: Request, env: Env, code: string): Promise<R
   }
 
   const current = await env.DB
-    .prepare("SELECT code FROM links WHERE code = ?1")
+    .prepare("SELECT code FROM short_links WHERE code = ?1")
     .bind(code)
     .first();
   if (!current) return json({ error: "短链不存在" }, 404);
@@ -781,7 +781,7 @@ async function handleUpdate(request: Request, env: Env, code: string): Promise<R
     }
     const old = (
       await env.DB
-        .prepare("SELECT url, used_count, expires_at FROM link_targets WHERE link_code = ?1")
+        .prepare("SELECT url, used_count, expires_at FROM short_link_targets WHERE link_code = ?1")
         .bind(code)
         .all<{ url: string; used_count: number; expires_at: number | null }>()
     ).results ?? [];
@@ -790,7 +790,7 @@ async function handleUpdate(request: Request, env: Env, code: string): Promise<R
     if (!parsed.ok) return json({ error: parsed.error }, 400);
 
     const ops: D1PreparedStatement[] = [
-      env.DB.prepare("DELETE FROM link_targets WHERE link_code = ?1").bind(code),
+      env.DB.prepare("DELETE FROM short_link_targets WHERE link_code = ?1").bind(code),
     ];
     parsed.targets.forEach((t, i) => {
       ops.push(
@@ -807,12 +807,12 @@ async function handleUpdate(request: Request, env: Env, code: string): Promise<R
     });
     ops.push(
       env.DB
-        .prepare("UPDATE links SET url = ?1, expires_at = ?2, max_uses = ?3, mode = COALESCE(?4, mode) WHERE code = ?5")
+        .prepare("UPDATE short_links SET url = ?1, expires_at = ?2, max_uses = ?3, mode = COALESCE(?4, mode) WHERE code = ?5")
         .bind(parsed.targets[0].url, parsed.targets[0].expiresAt, parsed.targets[0].maxUses, modeUpdate, code)
     );
     if (body.resetCount === true) {
-      ops.push(env.DB.prepare("UPDATE links SET used_count = 0 WHERE code = ?1").bind(code));
-      ops.push(env.DB.prepare("UPDATE link_targets SET used_count = 0 WHERE link_code = ?1").bind(code));
+      ops.push(env.DB.prepare("UPDATE short_links SET used_count = 0 WHERE code = ?1").bind(code));
+      ops.push(env.DB.prepare("UPDATE short_link_targets SET used_count = 0 WHERE link_code = ?1").bind(code));
     }
     await env.DB.batch(ops);
   } else {
@@ -894,18 +894,18 @@ async function handleUpdate(request: Request, env: Env, code: string): Promise<R
     // 自愈:极端情况下第 0 级目标行缺失时补一行(正常迁移后不会走到)
     await env.DB
       .prepare(
-        "INSERT OR IGNORE INTO link_targets (link_code, idx, url, expires_at, max_uses, used_count, weight) SELECT code, 0, url, expires_at, max_uses, used_count, 1 FROM links WHERE code = ?1"
+        "INSERT OR IGNORE INTO short_link_targets (link_code, idx, url, expires_at, max_uses, used_count, weight) SELECT code, 0, url, expires_at, max_uses, used_count, 1 FROM short_links WHERE code = ?1"
       )
       .bind(code)
       .run();
 
     if (setsT.length > 0) {
-      const sqlT = "UPDATE link_targets SET " + setsT.join(", ") + " WHERE link_code = ? AND idx = 0";
+      const sqlT = "UPDATE short_link_targets SET " + setsT.join(", ") + " WHERE link_code = ? AND idx = 0";
       bindsT.push(code);
       await env.DB.prepare(sqlT).bind(...bindsT).run();
     }
     if (setsL.length > 0) {
-      const sqlL = "UPDATE links SET " + setsL.join(", ") + " WHERE code = ?";
+      const sqlL = "UPDATE short_links SET " + setsL.join(", ") + " WHERE code = ?";
       bindsL.push(code);
       const result = await env.DB.prepare(sqlL).bind(...bindsL).run();
       if (result.meta.changes === 0) return json({ error: "短链不存在" }, 404);
@@ -914,13 +914,13 @@ async function handleUpdate(request: Request, env: Env, code: string): Promise<R
 
   const session = env.DB.withSession("first-primary");
   const updated = await session
-    .prepare("SELECT code, url, created_at, expires_at, max_uses, used_count, mode FROM links WHERE code = ?1")
+    .prepare("SELECT code, url, created_at, expires_at, max_uses, used_count, mode FROM short_links WHERE code = ?1")
     .bind(code)
     .first<LinkRecord>();
   if (!updated) return json({ error: "短链不存在" }, 404);
   const targets = (
     await session
-      .prepare("SELECT idx, url, expires_at, max_uses, used_count, weight FROM link_targets WHERE link_code = ?1 ORDER BY idx")
+      .prepare("SELECT idx, url, expires_at, max_uses, used_count, weight FROM short_link_targets WHERE link_code = ?1 ORDER BY idx")
       .bind(code)
       .all<TargetRecord>()
   ).results ?? [];
@@ -933,22 +933,22 @@ async function handleLinkStats(_request: Request, env: Env, code: string): Promi
   if (!CODE_RE.test(code)) return json({ error: "短码格式不合法" }, 400);
   const session = env.DB.withSession("first-primary");
   const link = await session
-    .prepare("SELECT used_count, mode FROM links WHERE code = ?1")
+    .prepare("SELECT used_count, mode FROM short_links WHERE code = ?1")
     .bind(code)
     .first<{ used_count: number; mode: string }>();
   if (!link) return json({ error: "短链不存在" }, 404);
   const countries = await session
-    .prepare("SELECT country, COUNT(*) AS n FROM access_logs WHERE code = ?1 AND country IS NOT NULL GROUP BY country ORDER BY n DESC LIMIT 10")
+    .prepare("SELECT country, COUNT(*) AS n FROM short_access_logs WHERE code = ?1 AND country IS NOT NULL GROUP BY country ORDER BY n DESC LIMIT 10")
     .bind(code)
     .all<{ country: string; n: number }>();
   const targets = (
     await session
-      .prepare("SELECT idx, url, expires_at, max_uses, used_count, weight FROM link_targets WHERE link_code = ?1 ORDER BY idx")
+      .prepare("SELECT idx, url, expires_at, max_uses, used_count, weight FROM short_link_targets WHERE link_code = ?1 ORDER BY idx")
       .bind(code)
       .all<TargetRecord>()
   ).results ?? [];
   const recent = await session
-    .prepare("SELECT ip, ua, referer, country, city, asn, target_idx, meta, accessed_at FROM access_logs WHERE code = ?1 ORDER BY accessed_at DESC, id DESC LIMIT 50")
+    .prepare("SELECT ip, ua, referer, country, city, asn, target_idx, meta, accessed_at FROM short_access_logs WHERE code = ?1 ORDER BY accessed_at DESC, id DESC LIMIT 50")
     .bind(code)
     .all<AccessLogRecord>();
   return json({
@@ -1118,11 +1118,11 @@ export default {
     const cutoff = now - 30 * DAY;
     ctx.waitUntil(
       (async () => {
-        await env.DB.prepare("DELETE FROM access_logs WHERE accessed_at < ?1").bind(now - 90 * DAY).run();
+        await env.DB.prepare("DELETE FROM short_access_logs WHERE accessed_at < ?1").bind(now - 90 * DAY).run();
         // 链接的全部目标都在 30 天前过期(永久目标视为 2100 年,不会被清)
         await env.DB
           .prepare(
-            "DELETE FROM links WHERE code IN (SELECT l.code FROM links l JOIN link_targets t ON t.link_code = l.code GROUP BY l.code HAVING MAX(COALESCE(t.expires_at, " +
+            "DELETE FROM short_links WHERE code IN (SELECT l.code FROM short_links l JOIN short_link_targets t ON t.link_code = l.code GROUP BY l.code HAVING MAX(COALESCE(t.expires_at, " +
               NEVER_EXPIRES_SENTINEL +
               ")) < ?1)"
           )
@@ -1130,11 +1130,11 @@ export default {
           .run();
         // 防御:无任何目标行且创建时间早于清理线的链接
         await env.DB
-          .prepare("DELETE FROM links WHERE created_at < ?1 AND code NOT IN (SELECT link_code FROM link_targets)")
+          .prepare("DELETE FROM short_links WHERE created_at < ?1 AND code NOT IN (SELECT link_code FROM short_link_targets)")
           .bind(cutoff)
           .run();
         // 目标行孤儿清理
-        await env.DB.prepare("DELETE FROM link_targets WHERE link_code NOT IN (SELECT code FROM links)").run();
+        await env.DB.prepare("DELETE FROM short_link_targets WHERE link_code NOT IN (SELECT code FROM short_links)").run();
       })()
     );
   },

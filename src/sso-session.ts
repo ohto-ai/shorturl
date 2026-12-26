@@ -5,16 +5,24 @@
  * (密钥 SSO_STATE_SECRET)签发自己的会话 Cookie,浏览器中不保存任何 SSO 令牌。
  */
 
-export interface SsoSessionEnv {
+import {
+  adminPermission,
+  checkSsoUserPermission,
+  type SsoEnv,
+} from './sso';
+
+export interface SsoSessionEnv extends SsoEnv {
   SSO_STATE_SECRET?: string;
 }
 
 export interface SsoIdentity {
   email: string;
+  sub: string;
 }
 
 interface SsoCookiePayload {
-  v: 1;
+  v: 2;
+  sub: string;
   email: string;
   exp: number;
 }
@@ -26,20 +34,22 @@ const MAX_EMAIL_LENGTH = 320;
 export async function createSsoCookie(
   request: Request,
   env: SsoSessionEnv,
-  email: string,
+  user: { sub: string; email?: string },
   sessionExpiresAt: number,
 ): Promise<string> {
   const secret = sessionSecret(env);
   if (!secret) throw new Error("SSO_STATE_SECRET 未配置");
 
-  const normalized = email.trim();
-  if (!normalized || normalized.length > MAX_EMAIL_LENGTH) {
-    throw new Error("SSO 用户邮箱不合法");
+  const normalized = (user.email || '').trim();
+  const sub = user.sub.trim();
+  if (!normalized || normalized.length > MAX_EMAIL_LENGTH || !sub || sub.length > 320) {
+    throw new Error("SSO 用户信息不合法");
   }
 
   const expiresAtMs = sessionExpiresAt * 1000;
   const payload: SsoCookiePayload = {
-    v: 1,
+    v: 2,
+    sub,
     email: normalized,
     exp: expiresAtMs,
   };
@@ -83,7 +93,10 @@ export async function readSsoIdentity(
 
   const record = payload as Record<string, unknown>;
   if (
-    record.v !== 1 ||
+    record.v !== 2 ||
+    typeof record.sub !== "string" ||
+    !record.sub ||
+    record.sub.length > 320 ||
     typeof record.email !== "string" ||
     !record.email ||
     record.email.length > MAX_EMAIL_LENGTH ||
@@ -93,7 +106,16 @@ export async function readSsoIdentity(
   ) {
     return null;
   }
-  return { email: record.email };
+  if (
+    !(await checkSsoUserPermission(
+      env,
+      record.sub,
+      adminPermission(env),
+    ))
+  ) {
+    return null;
+  }
+  return { email: record.email, sub: record.sub };
 }
 
 /** 返回清除会话 Cookie 的 Set-Cookie 字符串。 */

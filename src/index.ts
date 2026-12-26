@@ -11,7 +11,12 @@
  */
 import { ADMIN_HTML } from "./admin";
 import { LOGO_SVG } from "./logo";
-import { beginSsoLogin, finishSsoLogin, ssoConfigured } from "./sso";
+import {
+  beginSsoLogin,
+  finishSsoLogin,
+  hasAdminPermission,
+  ssoConfigured,
+} from "./sso";
 import {
   clearSsoCookie,
   createSsoCookie,
@@ -1013,14 +1018,21 @@ export default {
         }
         return response;
       }
-      const email = result.user.email?.trim() || result.user.sub;
+      if (!(await hasAdminPermission(env, result.user))) {
+        const response = redirect("/admin?sso_error=no_permission");
+        response.headers.append("Set-Cookie", clearSsoCookie(request));
+        for (const cookie of result.setCookies) {
+          response.headers.append("Set-Cookie", cookie);
+        }
+        return response;
+      }
       const response = redirect(result.returnTo || "/admin");
       for (const cookie of result.setCookies) {
         response.headers.append("Set-Cookie", cookie);
       }
       response.headers.append(
         "Set-Cookie",
-        await createSsoCookie(request, env, email, result.sessionExpiresAt)
+        await createSsoCookie(request, env, result.user, result.sessionExpiresAt)
       );
       return response;
     }
